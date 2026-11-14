@@ -1,5 +1,6 @@
 server/
 server-reference/
+app-admin-area/
 .env*
 node_modules/
 .claude/
