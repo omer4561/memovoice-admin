@@ -1,6 +1,7 @@
 server/
 server-reference/
 app-admin-area/
+CLAUDE.md
 .env*
 node_modules/
 .claude/
