@@ -1,0 +1,5 @@
+server/
+server-reference/
+.env*
+node_modules/
+.claude/
