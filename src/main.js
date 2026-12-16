@@ -4,6 +4,7 @@ import { ApiError, fetchOverview, fetchTester } from './api.js?v=5';
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from './config.js';
 import { esc } from './format.js';
 import { fetchTasksOverview, renderTasks, reviewTemplate } from './tasks.js?v=1';
+import { fetchUsage, renderUsage, renderUsageUnavailable } from './usage.js?v=1';
 import { renderOverview, renderTesterDetail } from './render.js?v=5';
 import { strings as s } from './strings.js?v=5';
 
@@ -18,6 +19,7 @@ const busyLabel = document.getElementById('busy');
 const refreshButton = document.querySelector('[data-action="refresh"]');
 
 const TASKS_ROUTE = /^#\/tasks$/;
+const USAGE_ROUTE = /^#\/usage$/;
 const TESTER_ROUTE = /^#\/tester\/([0-9a-f-]{36})$/i;
 const FRESH_MS = 30_000;
 
@@ -58,6 +60,7 @@ async function currentToken() {
 function currentRoute() {
   const match = TESTER_ROUTE.exec(location.hash);
   if (TASKS_ROUTE.test(location.hash)) return { name: 'tasks' };
+  if (USAGE_ROUTE.test(location.hash)) return { name: 'usage' };
   return match ? { name: 'tester', id: match[1] } : { name: 'overview' };
 }
 
@@ -137,6 +140,25 @@ async function showTasks(token) {
   }
 }
 
+async function showUsage(token) {
+  setBusy(true, s.loading);
+  show(`<a class="back" href="#/">${esc(s.back)}</a><p class="soft">${esc(s.loading)}</p>`);
+  try {
+    const data = await fetchUsage(token);
+    if (currentRoute().name !== 'usage') return setBusy(false);
+    show(renderUsage(data));
+    window.scrollTo(0, 0);
+    setBusy(false);
+  } catch (error) {
+    // 503: PostHog לא מוגדר או לא זמין. זו הודעה רגילה ולא שגיאה כללית.
+    if (error instanceof ApiError && error.status === 503) {
+      setBusy(false);
+      return show(renderUsageUnavailable());
+    }
+    await handleError(error);
+  }
+}
+
 async function route({ force = false } = {}) {
   const token = await currentToken();
   if (!token) return signInScreen();
@@ -147,6 +169,7 @@ async function route({ force = false } = {}) {
   lastRoute = next.name;
 
   if (next.name === 'tasks') return showTasks(token);
+  if (next.name === 'usage') return showUsage(token);
   if (next.name === 'tester') return showTester(token, next.id);
   return showOverview(token, { force });
 }
