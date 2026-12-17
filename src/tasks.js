@@ -1,5 +1,5 @@
 import { FUNCTION_URL } from './config.js';
-import { ApiError } from './api.js?v=5';
+import { ApiError } from './api.js?v=6';
 import { esc, formatDate } from './format.js';
 
 /**

@@ -94,7 +94,7 @@ function renderCard(t, data, s, withTime) {
   const book = [t.lastEntryBook ? `<bdi>${esc(t.lastEntryBook)}</bdi>` : '', t.lastEntryPages ? esc(s.pages(t.lastEntryPages.from, t.lastEntryPages.to)) : ''].filter(Boolean).join(' · ');
   const last = `<div class="tlast"><p><span class="soft">${esc(s.lastEntryLabel)}</span> <b>${esc(sinceText(t.daysSince, s))}</b> · <span class="num">${esc(formatDate(t.lastEntryDate))}</span></p>${book ? `<p class="soft">${book}</p>` : ''}</div>`;
   const time = withTime
-    ? `<div><dt>${esc(s.statTime)}</dt><dd>${esc(s.timeCell(t.activeMinutes7d ?? 0, t.opens7d ?? 0))}</dd></div><div><dt>${esc(s.statDevice)}</dt><dd>${esc(s.deviceCell(t.platforms))}</dd></div>`
+    ? `<div><dt>${esc(s.statTime)}</dt><dd>${esc(s.timeCell(t.activeMinutes7d ?? 0, t.opens7d ?? 0))}</dd></div><div><dt>${esc(s.statDevice)}</dt><dd>${esc(s.deviceCell(t.platforms ?? []))}</dd></div>`
     : '';
   return `<article class="tcard s-${esc(t.status)}">
 <header class="thead2">${avatar(t.email, t.status)}<div class="tid"><a class="tlink" href="#/tester/${esc(t.userId)}">${emailHtml(t.email, s)}</a><div class="chips-row"><span class="chip c-${esc(t.status)}">${esc(s.status[t.status] ?? '')}</span>${stuck}${owner}</div></div></header>
@@ -187,6 +187,47 @@ export function renderOverview(data, s) {
   }
 
   return `${renderKpis(data, s)}${renderCallout(data, s)}${renderCards(data, s)}${renderNotStarted(data, s)}${renderFunnel(data, s)}${renderApi(data, s)}${stamp}`;
+}
+
+/**
+ * דף ההקלטות. onlyFailures (ברירת המחדל) מציג רק חיבורים של הקלטות שנגמרו בלי טקסט. כשל נקבע בשרת
+ * לפי הקלטה ולא לפי חיבור (adminRecordings.ts). כל ערך מהשרת עובר esc, גם קודי סיבה טכניים.
+ */
+export function renderRecordings(data, s, onlyFailures = true) {
+  const sum = data.summary ?? { attempts: 0, recordings: 0, failedRecordings: 0, failedByClass: {} };
+  const rows = (data.attempts ?? []).filter((a) => !onlyFailures || a.failed);
+  const toggle = onlyFailures
+    ? `<a class="back" href="#/recordings/all">${esc(s.recordingsShowAll)}</a>`
+    : `<a class="back" href="#/recordings">${esc(s.recordingsShowFailures)}</a>`;
+  const byClass = Object.entries(sum.failedByClass ?? {})
+    .sort((a, b) => b[1] - a[1])
+    .map(([cls, n]) => `<li>${esc(s.diagnosis[cls] ?? cls)}: <span class="num">${esc(n)}</span></li>`)
+    .join('');
+  const tester = (a) => (a.userId ? emailHtml(a.email, s) : `<span class="soft">${esc(s.testerAnonymous)}</span>`);
+  const diagnosis = (a) => {
+    const label = esc(s.diagnosis[a.clientClass ?? 'unknown'] ?? a.clientClass);
+    return a.clientSilenced === true ? `${label} <span class="soft">(${esc(s.silencedBySystem)})</span>` : label;
+  };
+  const table = rows.length
+    ? `<table class="history"><thead><tr>${[s.colDateTime, s.colTester, s.colDuration, s.colReason, s.colDiagnosis, s.colPeak, s.colTranscripts]
+        .map((h) => `<th scope="col">${esc(h)}</th>`)
+        .join('')}</tr></thead><tbody>${rows
+        .map(
+          (a) =>
+            `<tr><td class="num">${esc(formatDateTime(a.startedAt))}</td><td>${tester(a)}</td><td class="num">${esc(s.seconds(a.durationMs))}</td><td><bdi>${esc(a.closeReason)}</bdi></td><td>${diagnosis(a)}</td><td class="num">${esc(a.peak)}</td><td class="num">${esc(a.transcripts)}</td></tr>`
+        )
+        .join('')}</tbody></table>`
+    : `<p class="soft">${esc(onlyFailures ? s.recordingsNoFailures : s.recordingsNone)}</p>`;
+
+  return `<a class="back" href="#/">${esc(s.back)}</a>
+<section class="block"><h2>${esc(s.recordingsTitle)}</h2>
+<p class="soft">${esc(s.recordingsLede(data.windowDays ?? 90))}</p>
+${data.truncated ? `<p class="note">${esc(s.recordingsTruncated)}</p>` : ''}
+<p>${esc(s.recordingsSummary(sum.attempts, sum.recordings, sum.failedRecordings))}</p>
+${byClass ? `<h3>${esc(s.recordingsByClass)}</h3><ul>${byClass}</ul>` : ''}
+<p>${toggle}</p>
+${table}
+</section>`;
 }
 
 export function renderTesterDetail(data, s, today = israelTodayKey()) {

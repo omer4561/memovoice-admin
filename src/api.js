@@ -35,3 +35,7 @@ export function fetchOverview(token, includeOwner) {
 export function fetchTester(token, userId) {
   return call(token, { action: 'tester', userId });
 }
+
+export function fetchRecordings(token) {
+  return call(token, { action: 'recordings' });
+}

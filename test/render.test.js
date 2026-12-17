@@ -220,10 +220,14 @@ test('once time tracking is available each card shows time and opens', () => {
   assert.ok(!html.includes(strings.timeNote));
 });
 
-test('time tracking shows the device the tester opened the app on', () => {
-  const html = renderOverview(overview({ timeTracking: { available: true }, testers: [tester({ opens7d: 3, platforms: ['android'] })] }), strings);
-  assert.ok(html.includes(strings.statDevice));
-  assert.ok(html.includes('אנדרואיד'));
+test('each card shows which device the tester opens the app from', () => {
+  const show = (platforms) => renderOverview(overview({ timeTracking: { available: true }, testers: [tester({ platforms })] }), strings);
+  assert.ok(show(['ios']).includes('אייפון'));
+  assert.ok(show(['android']).includes('אנדרואיד'));
+  assert.ok(show(['android', 'ios']).includes('אנדרואיד ואייפון'));
+  assert.ok(show([]).includes('עוד לא ידוע'));
+  assert.ok(renderOverview(overview({ timeTracking: { available: true }, testers: [tester()] }), strings).includes('עוד לא ידוע'));
+  assert.ok(!renderOverview(overview(), strings).includes(strings.statDevice));
 });
 
 test('the funnel shows share of registered and the drop from the previous step', () => {

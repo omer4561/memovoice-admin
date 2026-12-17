@@ -1,12 +1,12 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.112.2/+esm';
-// ?v=5 עוקף עותק ישן שנשמר בדפדפן (GitHub Pages שומר קבצים כ-10 דקות). להעלות כשמשנים אחד מהם.
-import { ApiError, fetchOverview, fetchTester } from './api.js?v=5';
+// ?v=6 עוקף עותק ישן שנשמר בדפדפן (GitHub Pages שומר קבצים כ-10 דקות). להעלות כשמשנים אחד מהם.
+import { ApiError, fetchOverview, fetchRecordings, fetchTester } from './api.js?v=6';
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from './config.js';
 import { esc } from './format.js';
-import { fetchTasksOverview, renderTasks, reviewTemplate } from './tasks.js?v=1';
-import { fetchUsage, renderUsage, renderUsageUnavailable } from './usage.js?v=1';
-import { renderOverview, renderTesterDetail } from './render.js?v=5';
-import { strings as s } from './strings.js?v=5';
+import { fetchTasksOverview, renderTasks, reviewTemplate } from './tasks.js?v=2';
+import { fetchUsage, renderUsage, renderUsageUnavailable } from './usage.js?v=2';
+import { renderOverview, renderRecordings, renderTesterDetail } from './render.js?v=6';
+import { strings as s } from './strings.js?v=6';
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   auth: { detectSessionInUrl: true, persistSession: true },
@@ -20,6 +20,7 @@ const refreshButton = document.querySelector('[data-action="refresh"]');
 
 const TASKS_ROUTE = /^#\/tasks$/;
 const USAGE_ROUTE = /^#\/usage$/;
+const RECORDINGS_ROUTE = /^#\/recordings(\/all)?$/;
 const TESTER_ROUTE = /^#\/tester\/([0-9a-f-]{36})$/i;
 const FRESH_MS = 30_000;
 
@@ -61,6 +62,8 @@ function currentRoute() {
   const match = TESTER_ROUTE.exec(location.hash);
   if (TASKS_ROUTE.test(location.hash)) return { name: 'tasks' };
   if (USAGE_ROUTE.test(location.hash)) return { name: 'usage' };
+  const recordings = RECORDINGS_ROUTE.exec(location.hash);
+  if (recordings) return { name: 'recordings', all: Boolean(recordings[1]) };
   return match ? { name: 'tester', id: match[1] } : { name: 'overview' };
 }
 
@@ -159,6 +162,20 @@ async function showUsage(token) {
   }
 }
 
+async function showRecordings(token, all) {
+  setBusy(true, s.loading);
+  show(`<a class="back" href="#/">${esc(s.back)}</a><p class="soft">${esc(s.loading)}</p>`);
+  try {
+    const data = await fetchRecordings(token);
+    if (currentRoute().name !== 'recordings') return setBusy(false);
+    show(renderRecordings(data, s, !all));
+    window.scrollTo(0, 0);
+    setBusy(false);
+  } catch (error) {
+    await handleError(error);
+  }
+}
+
 async function route({ force = false } = {}) {
   const token = await currentToken();
   if (!token) return signInScreen();
@@ -170,6 +187,7 @@ async function route({ force = false } = {}) {
 
   if (next.name === 'tasks') return showTasks(token);
   if (next.name === 'usage') return showUsage(token);
+  if (next.name === 'recordings') return showRecordings(token, next.all);
   if (next.name === 'tester') return showTester(token, next.id);
   return showOverview(token, { force });
 }

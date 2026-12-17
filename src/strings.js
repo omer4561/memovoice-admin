@@ -78,7 +78,10 @@ export const strings = {
   statCheck: 'בדיקת אתמול',
   statTime: 'זמן באפליקציה',
   statDevice: 'מכשיר',
-  deviceCell: (platforms) => (platforms && platforms.length ? platforms.map((p) => (p === 'ios' ? 'אייפון' : 'אנדרואיד')).join(' + ') : 'לא ידוע'),
+  deviceCell: (platforms) => {
+    const names = platforms.map((p) => (p === 'ios' ? 'אייפון' : p === 'android' ? 'אנדרואיד' : '')).filter(Boolean);
+    return names.length ? names.join(' ו') : 'עוד לא ידוע';
+  },
   lastEntryLabel: 'הזנה אחרונה',
 
   status: {
@@ -97,4 +100,35 @@ export const strings = {
   colDate: 'תאריך',
   colBook: 'ספר',
   colPages: 'עמודים',
+
+  // דף ההקלטות (#/recordings): כל ניסיון הקלטה חיה, מ-voice_attempts. מספרים בלבד.
+  recordingsTitle: 'ניסיונות הקלטה',
+  recordingsLede: (days) => `${days} הימים האחרונים, מהחדש לישן. שורה לכל חיבור לתמלול החי. הקלטה ארוכה יכולה להיות כמה שורות.`,
+  recordingsSummary: (attempts, recordings, failed) => `${attempts} חיבורים, ${recordings} הקלטות, ${failed} נגמרו בלי טקסט.`,
+  recordingsByClass: 'הקלטות שנגמרו בלי טקסט, לפי אבחון',
+  recordingsOnlyFailures: 'רק כשלים',
+  recordingsShowAll: 'הצג הכול',
+  recordingsShowFailures: 'הצג רק כשלים',
+  recordingsNone: 'אין ניסיונות הקלטה בתקופה הזו.',
+  recordingsNoFailures: 'אין הקלטות שנגמרו בלי טקסט בתקופה הזו.',
+  recordingsTruncated: 'יש יותר ניסיונות מהתקרה, ומוצגים רק האחרונים.',
+  testerAnonymous: 'לא מזוהה',
+  colDateTime: 'תאריך ושעה',
+  colTester: 'בודק',
+  colDuration: 'משך',
+  colReason: 'סיבת סיום',
+  colDiagnosis: 'אבחון לקוח',
+  colPeak: 'עוצמת שיא',
+  colTranscripts: 'קטעי תמלול',
+  seconds: (ms) => `${(Math.max(0, Number(ms) || 0) / 1000).toFixed(1)} שנ׳`,
+  diagnosis: {
+    noAudio: 'הזרם לא נפתח',
+    micSilenced: 'מיקרופון חסום',
+    stalled: 'הזרם נתקע',
+    quiet: 'שקט מאוד',
+    heardNoText: 'נשמע קול בלי טקסט',
+    ok: 'תקין',
+    unknown: 'לא נשלח',
+  },
+  silencedBySystem: 'המערכת סימנה השתקה',
 };
