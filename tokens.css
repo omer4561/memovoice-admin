@@ -2,6 +2,8 @@
  * ground = החדר, paper/ink = המחברת. על הנייר משתמשים בגווני ה-Pap של הכחול, האדום והירוק.
  * שני ערכים כוונו כדי לעמוד ב-4.5:1: --primary בלילה, ו---green-text (בכל המצבים, כי greenPap
  * של האפליקציה נופל ל-4.0:1 על רקע הירוק הבהיר של תגית). כל השאר זהה לאפליקציה.
+ * בלילה הנייר כהה יותר, ולכן --red-text, --green-text ו---orange-text כהים בגוון אחד (17/12/2026), כדי שתגית
+ * בצבע טקסט תעמוד ב-4.5:1 גם על נייר וגם על שורה מסומנת.
  * test/contrast.test.js מחשב את כל זוגות הטקסט והרקע, ביום ובלילה, וכושל אם ערך נשבר.
  */
 :root {
@@ -31,6 +33,9 @@
   --green-veil: #ddebe0;
   --yellow: #e0a81e;
   --yellow-veil: #f6ebcc;
+  /* טקסט כתום ("מאט", "לא עונה") ודגש על החדר (הלשונית הנבחרת). נוספו בעיצוב מחדש של 17/12/2026. */
+  --orange-text: #8a6410;
+  --on-ground-accent: #1f4e79;
 
   /* גופנים: David Libre לכותרות ולמספרים, Assistant לגוף, כתב יד רק למה שהבודק אמר. */
   --font-display: 'David Libre', 'Times New Roman', serif;
@@ -85,12 +90,14 @@
     --primary: #2a5d8c;
     --on-primary: #e4e1d7;
     --primary-veil: #dce8f2;
-    --red-text: #b4342c;
+    --red-text: #9e2c25;
     --red-veil: #f4dedb;
-    --green-text: #2f6b40;
+    --green-text: #2a603a;
     --green-veil: #ddebe0;
     --yellow: #e0a81e;
     --yellow-veil: #f6ebcc;
+    --orange-text: #73530d;
+    --on-ground-accent: #5e9bd1;
 
     --focus-paper: #2a5d8c;
     --focus-ground: #5e9bd1;

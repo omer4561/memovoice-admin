@@ -1,12 +1,14 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.112.2/+esm';
-// ?v=6 עוקף עותק ישן שנשמר בדפדפן (GitHub Pages שומר קבצים כ-10 דקות). להעלות כשמשנים אחד מהם.
-import { ApiError, fetchOverview, fetchRecordings, fetchTester } from './api.js?v=6';
+// ?v=7 עוקף עותק ישן שנשמר בדפדפן (GitHub Pages שומר קבצים כ-10 דקות). להעלות כשמשנים אחד מהם.
+import { ApiError, fetchOverview, fetchRecordings, fetchTester } from './api.js?v=7';
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from './config.js';
+import { clearDraft, changedFields, formValues, readDraft, renderEdit, saveNotes, storeDraft, validAge } from './edit.js?v=1';
 import { esc } from './format.js';
-import { fetchTasksOverview, renderTasks, reviewTemplate } from './tasks.js?v=2';
-import { fetchUsage, renderUsage, renderUsageUnavailable } from './usage.js?v=2';
-import { renderOverview, renderRecordings, renderTesterDetail } from './render.js?v=6';
-import { strings as s } from './strings.js?v=6';
+import { fetchTasksOverview, renderTasks, reviewTemplate } from './tasks.js?v=3';
+import { fetchUsage, renderUsage, renderUsageUnavailable } from './usage.js?v=3';
+import { filterTesters, renderHome, renderRecordings, selectedIn } from './render.js?v=7';
+import { strings as s } from './strings.js?v=7';
+import { fetchWeekly, renderWeekly } from './weekly.js?v=1';
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   auth: { detectSessionInUrl: true, persistSession: true },
@@ -14,22 +16,24 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
 
 const app = document.getElementById('app');
 const toolbar = document.getElementById('toolbar');
+const tabs = document.getElementById('tabs');
 const includeOwnerBox = document.getElementById('include-owner');
 const busyLabel = document.getElementById('busy');
 const refreshButton = document.querySelector('[data-action="refresh"]');
 
-const TASKS_ROUTE = /^#\/tasks$/;
-const USAGE_ROUTE = /^#\/usage$/;
+const TESTER_ROUTE = /^#\/tester\/([0-9a-f-]{36})(\/edit)?$/i;
 const RECORDINGS_ROUTE = /^#\/recordings(\/all)?$/;
-const TESTER_ROUTE = /^#\/tester\/([0-9a-f-]{36})$/i;
 const FRESH_MS = 30_000;
 
-// העתק אחרון של הסקירה: חזרה מפרטי בודק מציגה אותו מיד, וריענון רץ ברקע.
+// העתק אחרון של הסקירה: מעבר בין בודקים ולשוניות מציג אותו מיד, וריענון רץ ברקע.
 let overview = null;
 let overviewIncludesOwner = false;
 let overviewAt = 0;
-let overviewScroll = 0;
-let lastRoute = 'overview';
+// מצב מסך הבית: סינון, הבודק הנבחר, והאם "מה שהבודק אמר" פתוח. detail נטען לכל בודק פעם אחת.
+const view = { status: 'all', call: 'all', selected: null, saidOpen: false, notice: '' };
+const details = new Map();
+let tasksData = null;
+const tasksOpen = new Set();
 
 function show(html) {
   app.innerHTML = html;
@@ -48,8 +52,10 @@ function message(title, body, extra = '') {
 
 function signInScreen() {
   toolbar.hidden = true;
+  tabs.hidden = true;
   setBusy(false);
   overview = null;
+  details.clear();
   message(s.signInTitle, s.signInBody, `<button type="button" class="primary" data-action="sign-in">${esc(s.signInButton)}</button>`);
 }
 
@@ -59,18 +65,29 @@ async function currentToken() {
 }
 
 function currentRoute() {
-  const match = TESTER_ROUTE.exec(location.hash);
-  if (TASKS_ROUTE.test(location.hash)) return { name: 'tasks' };
-  if (USAGE_ROUTE.test(location.hash)) return { name: 'usage' };
-  const recordings = RECORDINGS_ROUTE.exec(location.hash);
-  if (recordings) return { name: 'recordings', all: Boolean(recordings[1]) };
-  return match ? { name: 'tester', id: match[1] } : { name: 'overview' };
+  const hash = location.hash;
+  if (hash === '#/tasks') return { name: 'tasks', tab: 'tasks' };
+  if (hash === '#/usage') return { name: 'usage', tab: 'usage' };
+  if (hash === '#/weekly') return { name: 'weekly', tab: 'weekly' };
+  const recordings = RECORDINGS_ROUTE.exec(hash);
+  if (recordings) return { name: 'recordings', tab: 'recordings', all: Boolean(recordings[1]) };
+  const tester = TESTER_ROUTE.exec(hash);
+  if (tester) return { name: tester[2] ? 'edit' : 'home', tab: 'home', id: tester[1].toLowerCase() };
+  return { name: 'home', tab: 'home', id: null };
+}
+
+function markTab(tab) {
+  for (const link of tabs.querySelectorAll('[data-tab]')) {
+    if (link.getAttribute('data-tab') === tab) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
 }
 
 async function handleError(error) {
   setBusy(false);
   if (error instanceof ApiError && error.status === 403) {
     toolbar.hidden = true;
+    tabs.hidden = true;
     return message(s.forbiddenTitle, s.forbiddenBody, `<button type="button" data-action="sign-out">${esc(s.signOut)}</button>`);
   }
   if (error instanceof ApiError && error.status === 401) {
@@ -85,93 +102,148 @@ async function handleError(error) {
   );
 }
 
-async function showOverview(token, { force = false } = {}) {
+/** הסקירה מהעותק אם הוא טרי, אחרת מהשרת. force מכריח שליפה. */
+async function loadOverview(token, { force = false } = {}) {
   const include = includeOwnerBox.checked;
-  const haveCopy = overview !== null && overviewIncludesOwner === include;
+  const fresh = overview !== null && overviewIncludesOwner === include && Date.now() - overviewAt < FRESH_MS;
+  if (fresh && !force) return overview;
+  const data = await fetchOverview(token, include);
+  overview = data;
+  overviewIncludesOwner = include;
+  overviewAt = Date.now();
+  return data;
+}
 
+/** הבודק שמוצג בכרטיס, אחרי הסינון. */
+function shownTester() {
+  if (!overview) return null;
+  return selectedIn(filterTesters(overview, view), view.selected);
+}
+
+function paintHome() {
+  const shown = shownTester();
+  const detail = shown ? details.get(shown.userId) ?? 'loading' : null;
+  const y = window.scrollY;
+  show(renderHome(overview, s, { ...view, selected: shown?.userId ?? null, detail }));
+  window.scrollTo(0, y);
+}
+
+/** ההיסטוריה ומה שהבודק אמר נטענים רק לבודק שבכרטיס, ופעם אחת. */
+async function ensureDetail(token) {
+  const shown = shownTester();
+  if (!shown || details.has(shown.userId)) return;
+  const id = shown.userId;
+  details.set(id, 'loading');
+  try {
+    details.set(id, await fetchTester(token, id));
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) return handleError(error);
+    details.set(id, 'error');
+  }
+  const route = currentRoute();
+  if (route.name === 'home' && shownTester()?.userId === id) paintHome();
+}
+
+async function showHome(token, id, { force = false } = {}) {
+  if (id && id !== view.selected) {
+    view.selected = id;
+    view.saidOpen = false;
+    view.notice = '';
+  }
+  const haveCopy = overview !== null && overviewIncludesOwner === includeOwnerBox.checked;
   if (haveCopy) {
-    show(renderOverview(overview, s));
-    window.scrollTo(0, overviewScroll);
+    paintHome();
+    ensureDetail(token);
     if (!force && Date.now() - overviewAt < FRESH_MS) return;
   }
-
   setBusy(true, haveCopy ? s.refreshing : s.loading);
   if (!haveCopy) show(`<p class="soft">${esc(s.loading)}</p>`);
-
   try {
-    const data = await fetchOverview(token, include);
-    overview = data;
-    overviewIncludesOwner = include;
-    overviewAt = Date.now();
-    // המשתמש עבר בינתיים לפרטי בודק: לא דורסים לו את המסך.
-    if (currentRoute().name !== 'overview') return setBusy(false);
-    const y = window.scrollY;
-    show(renderOverview(data, s));
-    window.scrollTo(0, haveCopy ? y : 0);
+    await loadOverview(token, { force: true });
+    if (force) details.clear();
+    if (currentRoute().name !== 'home') return setBusy(false);
+    paintHome();
     setBusy(false);
+    ensureDetail(token);
   } catch (error) {
-    if (haveCopy) setBusy(false, '');
+    if (haveCopy) setBusy(false);
     else await handleError(error);
   }
 }
 
-async function showTester(token, userId) {
+function findTester(id) {
+  return overview?.testers.find((t) => t.userId === id) ?? null;
+}
+
+async function showEdit(token, id, state = {}) {
   setBusy(true, s.loading);
-  show(`<a class="back" href="#/">${esc(s.back)}</a><p class="soft">${esc(s.loading)}</p>`);
   try {
-    const data = await fetchTester(token, userId);
-    if (currentRoute().name !== 'tester') return setBusy(false);
-    show(renderTesterDetail(data, s));
-    window.scrollTo(0, 0);
+    if (!findTester(id)) await loadOverview(token, { force: true });
     setBusy(false);
+    const tester = findTester(id);
+    if (!tester) return message(s.editNotFound, '', `<a class="back" href="#/">${esc(s.back)}</a>`);
+    if (!overview.cards?.available) {
+      return message(s.cardsCallTitle, s.cardsUnavailable, `<a class="back" href="#/tester/${esc(id)}">${esc(s.editBack)}</a>`);
+    }
+    const draft = readDraft(sessionStorage);
+    const restored = draft && draft.userId === id && !state.draft;
+    show(renderEdit(tester, s, restored ? { draft: draft.values, notice: s.editDraftRestored } : state));
+    window.scrollTo(0, 0);
   } catch (error) {
     await handleError(error);
   }
 }
 
-async function showTasks(token) {
-  setBusy(true, s.loading);
-  show(`<a class="back" href="#/">${esc(s.back)}</a><p class="soft">${esc(s.loading)}</p>`);
+async function submitEdit(form) {
+  const id = form.getAttribute('data-user');
+  const tester = findTester(id);
+  if (!tester) return;
+  const values = formValues(form);
+  if (!validAge(values.age)) return show(renderEdit(tester, s, { draft: values, error: s.editInvalidAge }));
+  const fields = changedFields(tester.notes, values);
+  if (Object.keys(fields).length === 0) return show(renderEdit(tester, s, { draft: values, notice: s.editNoChanges }));
+
+  const token = await currentToken();
+  if (!token) {
+    storeDraft(sessionStorage, id, values);
+    return signInScreen();
+  }
+  // נעילת הכפתור נגד לחיצה כפולה: הטופס מצויר מחדש במצב שמירה עם מה שהוקלד.
+  show(renderEdit(tester, s, { draft: values, saving: true }));
   try {
-    const data = await fetchTasksOverview(token);
-    if (currentRoute().name !== 'tasks') return setBusy(false);
-    show(renderTasks(data));
-    window.scrollTo(0, 0);
-    setBusy(false);
+    const result = await saveNotes(token, id, fields);
+    tester.notes = result.notes;
+    clearDraft(sessionStorage);
+    view.notice = s.editSaved;
+    view.selected = id;
+    location.hash = `#/tester/${id}`;
   } catch (error) {
-    await handleError(error);
+    if (error instanceof ApiError && error.status === 401) {
+      // הכניסה פגה: שומרים את מה שהוקלד, ואז אותו ניתוק כמו בכל 401. אחרי הכניסה הטופס נפתח עם הטיוטה.
+      storeDraft(sessionStorage, id, values);
+      return handleError(error);
+    }
+    if (error instanceof ApiError && error.status === 403) return handleError(error);
+    const text = error instanceof ApiError && error.status === 404 ? s.editNotFound : s.editFailed;
+    show(renderEdit(tester, s, { draft: values, error: text }));
   }
 }
 
-async function showUsage(token) {
+async function showPage(name, token, load, render) {
   setBusy(true, s.loading);
-  show(`<a class="back" href="#/">${esc(s.back)}</a><p class="soft">${esc(s.loading)}</p>`);
+  show(`<p class="soft">${esc(s.loading)}</p>`);
   try {
-    const data = await fetchUsage(token);
-    if (currentRoute().name !== 'usage') return setBusy(false);
-    show(renderUsage(data));
+    const data = await load(token);
+    if (currentRoute().name !== name) return setBusy(false);
+    show(render(data));
     window.scrollTo(0, 0);
     setBusy(false);
   } catch (error) {
-    // 503: PostHog לא מוגדר או לא זמין. זו הודעה רגילה ולא שגיאה כללית.
-    if (error instanceof ApiError && error.status === 503) {
+    // 503 בדף השימוש: PostHog לא מוגדר או לא זמין. זו הודעה רגילה ולא שגיאה כללית.
+    if (name === 'usage' && error instanceof ApiError && error.status === 503) {
       setBusy(false);
       return show(renderUsageUnavailable());
     }
-    await handleError(error);
-  }
-}
-
-async function showRecordings(token, all) {
-  setBusy(true, s.loading);
-  show(`<a class="back" href="#/">${esc(s.back)}</a><p class="soft">${esc(s.loading)}</p>`);
-  try {
-    const data = await fetchRecordings(token);
-    if (currentRoute().name !== 'recordings') return setBusy(false);
-    show(renderRecordings(data, s, !all));
-    window.scrollTo(0, 0);
-    setBusy(false);
-  } catch (error) {
     await handleError(error);
   }
 }
@@ -180,31 +252,71 @@ async function route({ force = false } = {}) {
   const token = await currentToken();
   if (!token) return signInScreen();
 
-  toolbar.hidden = false;
-  const next = currentRoute();
-  if (lastRoute === 'overview' && next.name !== 'overview') overviewScroll = window.scrollY;
-  lastRoute = next.name;
+  // אחרי כניסה מחדש (Google מחזיר בלי ה-hash) טיוטה שנשמרה מחזירה לטופס שלה.
+  const draft = readDraft(sessionStorage);
+  if (draft && currentRoute().name === 'home' && !currentRoute().id) {
+    location.hash = `#/tester/${draft.userId}/edit`;
+    return;
+  }
 
-  if (next.name === 'tasks') return showTasks(token);
-  if (next.name === 'usage') return showUsage(token);
-  if (next.name === 'recordings') return showRecordings(token, next.all);
-  if (next.name === 'tester') return showTester(token, next.id);
-  return showOverview(token, { force });
+  toolbar.hidden = false;
+  tabs.hidden = false;
+  const next = currentRoute();
+  markTab(next.tab);
+  // הודעת "נשמר" מוצגת בכרטיס שאחרי השמירה, ונעלמת במעבר למסך אחר.
+  if (next.name !== 'home') view.notice = '';
+
+  if (next.name === 'tasks') {
+    return showPage('tasks', token, async (t) => (tasksData = await fetchTasksOverview(t)), (data) => renderTasks(data, tasksOpen));
+  }
+  if (next.name === 'usage') {
+    return showPage(
+      'usage',
+      token,
+      async (t) => {
+        const [usage, ov] = await Promise.all([fetchUsage(t), loadOverview(t, { force }).catch(() => null)]);
+        return { usage, ov };
+      },
+      ({ usage, ov }) => renderUsage(usage, ov, s)
+    );
+  }
+  if (next.name === 'weekly') return showPage('weekly', token, fetchWeekly, (data) => renderWeekly(data, s));
+  if (next.name === 'recordings') return showPage('recordings', token, fetchRecordings, (data) => renderRecordings(data, s, !next.all));
+  if (next.name === 'edit') return showEdit(token, next.id);
+  return showHome(token, next.id, { force });
 }
 
 document.addEventListener('click', async (event) => {
   const target = event.target instanceof Element ? event.target : null;
-  const action = target?.closest('[data-action]')?.getAttribute('data-action');
+  const actionEl = target?.closest('[data-action]');
+  const action = actionEl?.getAttribute('data-action');
   if (action === 'sign-in') {
     await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: { redirectTo: `${location.origin}${location.pathname}` },
     });
   } else if (action === 'sign-out') {
+    clearDraft(sessionStorage);
     await supabase.auth.signOut();
     signInScreen();
   } else if (action === 'refresh') {
     await route({ force: true });
+  } else if (action === 'toggle-said') {
+    view.saidOpen = !view.saidOpen;
+    paintHome();
+  } else if (target?.closest('[data-filter]')) {
+    const btn = target.closest('[data-filter]');
+    view[btn.getAttribute('data-filter')] = btn.getAttribute('data-value');
+    view.saidOpen = false;
+    view.notice = '';
+    paintHome();
+    const token = await currentToken();
+    if (token) ensureDetail(token);
+  } else if (target?.closest('[data-tpl]')) {
+    const id = target.closest('[data-tpl]').getAttribute('data-tpl');
+    if (tasksOpen.has(id)) tasksOpen.delete(id);
+    else tasksOpen.add(id);
+    if (tasksData) show(renderTasks(tasksData, tasksOpen));
   } else {
     const review = target?.closest('[data-review]');
     if (review) {
@@ -213,7 +325,8 @@ document.addEventListener('click', async (event) => {
       review.setAttribute('disabled', '');
       try {
         await reviewTemplate(token, review.getAttribute('data-review'), review.getAttribute('data-decision'));
-        await showTasks(token);
+        tasksData = await fetchTasksOverview(token);
+        show(renderTasks(tasksData, tasksOpen));
       } catch (error) {
         await handleError(error);
       }
@@ -221,11 +334,21 @@ document.addEventListener('click', async (event) => {
   }
 });
 
+document.addEventListener('submit', (event) => {
+  const form = event.target instanceof HTMLFormElement ? event.target : null;
+  if (form?.id !== 'edit-form') return;
+  event.preventDefault();
+  const button = form.querySelector('button[type="submit"]');
+  if (button?.disabled) return;
+  if (button) button.disabled = true;
+  submitEdit(form);
+});
+
 window.addEventListener('hashchange', () => route());
 includeOwnerBox.addEventListener('change', () => route({ force: true }));
 
 // supabase-js מדווח SIGNED_IN גם כשהלשונית חוזרת לפוקוס. טוענים מחדש רק כשהמשתמש
-// באמת התחלף, כדי לא לזרוק מסך פרטי בודק שפתוח.
+// באמת התחלף, כדי לא לזרוק מסך שפתוח.
 let loadedFor = null;
 supabase.auth.onAuthStateChange((event, session) => {
   if (event === 'SIGNED_OUT') {

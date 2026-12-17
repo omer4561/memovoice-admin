@@ -1,26 +1,47 @@
-// בניית ה-HTML של המסכים. כל ערך שמגיע מהשרת עובר דרך esc, כי בין הערכים יש
-// מילים של בודקים, מיילים ושמות ספרים. הפונקציות מחזירות מחרוזת (בלי DOM), כדי
-// שאפשר יהיה לבדוק אותן ב-node --test בלי ספריות נוספות.
-// מיילים ושמות ספרים עטופים ב-<bdi>, כדי שטקסט לועזי בתוך משפט עברי לא ישבור את הסדר.
-import { addDays, dayDiff, esc, formatDate, formatDateTime, initials, israelDateKey, israelTodayKey } from './format.js';
+// בניית ה-HTML של המסכים. כל ערך שמגיע מהשרת עובר דרך esc, כי בין הערכים יש מילים של בודקים, מיילים, שמות
+// ספרים והערות חופשיות מהכרטיס. הפונקציות מחזירות מחרוזת (בלי DOM), כדי שאפשר יהיה לבדוק אותן ב-node --test.
+// מיילים, שמות ספרים וטקסט חופשי עטופים ב-<bdi> או מקבלים dir="auto", כדי שטקסט לועזי לא ישבור משפט עברי.
+// מסך הבית: רשימת הבודקים והכרטיס של הנבחר זה לצד זה (admin-overview, פעולות overview ו-tester).
+import { addDays, dayDiff, esc, formatDate, formatDateTime, initials, israelDateKey } from './format.js';
 
 const WINDOW = 14;
 const GATE_PASS = 80;
 const GATE_ATTEMPTS = 3;
+const STATUSES = ['green', 'orange', 'red', 'never'];
+export const CALL_STATUSES = ['none', 'scheduled', 'done', 'no_answer'];
 
 function emailHtml(email, s) {
   return email ? `<bdi>${esc(email)}</bdi>` : `<span class="soft">${esc(s.noEmail)}</span>`;
 }
 
-function avatar(email, status) {
-  return `<i class="av av-${esc(status)}" aria-hidden="true">${esc(initials(email))}</i>`;
+/** השם שמוצג: שם פרטי ומשפחה מהכרטיס, ואם אין, המייל. */
+function fullName(t) {
+  const n = t.notes;
+  return [n?.first_name, n?.last_name].filter(Boolean).join(' ');
+}
+
+function nameHtml(t, s) {
+  const name = fullName(t);
+  return name ? `<bdi>${esc(name)}</bdi>` : emailHtml(t.email, s);
+}
+
+function avatar(t, status) {
+  const source = fullName(t) || t.email;
+  return `<i class="av av-${esc(status)}" aria-hidden="true">${esc(initials(source))}</i>`;
 }
 
 function sinceText(days, s) {
-  if (days === null) return s.neverTold;
+  if (days === null || days === undefined) return s.neverTold;
   if (days === 0) return s.today;
   if (days === 1) return s.yesterday;
   return s.daysAgo(days);
+}
+
+/** "נראה לאחרונה": undefined = לא ידוע (app_sessions לא נטען), null = אין כניסה ב-30 הימים. */
+function seenText(t, today, s) {
+  if (t.lastActiveAt === undefined) return s.unknown;
+  if (t.lastActiveAt === null) return s.seenOver30;
+  return sinceText(dayDiff(israelDateKey(t.lastActiveAt), today), s);
 }
 
 function percent(count, total) {
@@ -32,10 +53,15 @@ function isStuck(t) {
   return Boolean(check && check.attempts >= GATE_ATTEMPTS && (check.score === null || check.score < GATE_PASS));
 }
 
-/** מי צריך אותך קודם: תקוע בשער, נעלם, מאט, פעיל. בתוך אותה קבוצה, הוותיק בשקט קודם. */
+function callOf(t) {
+  return t.notes?.call_status ?? 'none';
+}
+
+/** מי צריך אותך קודם: מי שדורש תשומת לב, אחר כך מי שעוד לא דיברת איתו, ובתוך זה לפי הסטטוס. */
 function priority(t) {
-  if (isStuck(t)) return 0;
-  return { red: 1, orange: 2, green: 3 }[t.status] ?? 4;
+  const attention = isStuck(t) || t.status === 'red' ? 0 : 10;
+  const call = ['none', 'no_answer'].includes(callOf(t)) ? 0 : 5;
+  return attention + call + ({ red: 0, orange: 1, never: 2, green: 3 }[t.status] ?? 4);
 }
 
 /** 14 ריבועים, הישן ביותר מימין (כיוון הקריאה בעברית) והיום משמאל. ריבוע מלא = יום עם הזנה. */
@@ -51,89 +77,225 @@ function strip(activeDays, today, s) {
   return `<div class="stripbox"><div class="strip" role="img" aria-label="${esc(s.stripLabel(filled))}">${squares.join('')}</div><div class="strip-axis" aria-hidden="true"><span>${esc(s.stripStart)}</span><span>${esc(s.stripEnd)}</span></div></div>`;
 }
 
+function chip(text, tone = '') {
+  return `<span class="chip${tone ? ` c-${esc(tone)}` : ''}">${esc(text)}</span>`;
+}
+
+const CALL_TONE = { none: '', scheduled: 'blue', done: 'green', no_answer: 'orange' };
+
 function kpiTile(name, value, label, note = '') {
   return `<div class="kpi" data-kpi="${name}"${value === 0 ? ' data-zero' : ''}><p class="kpi-num">${esc(value)}</p>${note ? `<p class="kpi-of">${esc(note)}</p>` : ''}<p class="kpi-label">${esc(label)}</p></div>`;
 }
 
 function renderKpis(data, s) {
   const { registered, toldToday } = data.totals;
-  const share = Math.min(100, percent(toldToday, registered));
   const active7 = data.testers.filter((t) => (t.activeDays ?? []).some((d) => dayDiff(d, data.today) < 7)).length;
   const notStarted = data.testers.filter((t) => t.lastEntryDate === null).length;
-  const hero = `<div class="kpi kpi-hero" data-kpi="told"><svg class="ring" viewBox="0 0 36 36" aria-hidden="true" focusable="false"><circle class="ring-bg" cx="18" cy="18" r="15.9155"/>${share > 0 ? `<circle class="ring-fg" cx="18" cy="18" r="15.9155" stroke-dasharray="${share} 100"/>` : ''}</svg><div><p class="kpi-num">${esc(toldToday)}</p><p class="kpi-of">${esc(s.kpiOf(registered))}</p><p class="kpi-label">${esc(s.kpiToldToday)}</p></div></div>`;
-  return `<section class="kpis">${hero}${kpiTile('active7', active7, s.kpiActive7)}${kpiTile('notstarted', notStarted, s.kpiNotStarted)}${kpiTile('passed', data.funnel.passedFirstCheck, s.kpiPassed, s.kpiOf(registered))}</section>`;
+  return `<section class="kpis">${kpiTile('told', toldToday, s.kpiToldToday, s.kpiOf(registered))}${kpiTile('active7', active7, s.kpiActive7)}${kpiTile('notstarted', notStarted, s.kpiNotStarted)}${kpiTile('passed', data.funnel.passedFirstCheck, s.kpiPassed, s.kpiOf(registered))}</section>`;
 }
 
 function renderCallout(data, s) {
   // שורה אחת לכל בודק, גם אם יש לו כמה סיבות (נעלם וגם תקוע בשער).
+  const byId = new Map(data.testers.map((t) => [t.userId, t]));
   const byTester = new Map();
   for (const a of data.attention.filter((item) => item.reason !== 'never_told')) {
-    const entry = byTester.get(a.userId) ?? { email: a.email, reasons: [] };
+    const entry = byTester.get(a.userId) ?? { reasons: [] };
     entry.reasons.push(a.reason === 'inactive' ? s.reasonInactive(a.days) : s.reasonStuck);
     byTester.set(a.userId, entry);
   }
   if (!byTester.size) return '';
   const rows = [...byTester.entries()]
-    .map(([userId, e]) => `<li><a href="#/tester/${esc(userId)}">${emailHtml(e.email, s)}</a><span class="reason">${esc(e.reasons.join(' · '))}</span></li>`)
+    .map(([userId, e]) => {
+      const t = byId.get(userId) ?? { email: data.attention.find((a) => a.userId === userId)?.email ?? null };
+      return `<li><a href="#/tester/${esc(userId)}">${nameHtml(t, s)}</a><span class="reason">${esc(e.reasons.join(' · '))}</span></li>`;
+    })
     .join('');
   return `<section class="callout"><h2>${esc(s.attentionNowTitle)}</h2><ul class="ledger">${rows}</ul></section>`;
 }
 
-function checkChip(check, s) {
-  if (!check) return `<span class="soft">${esc(s.checkNone)}</span>`;
-  const attempts = `<span class="soft small">${esc(s.attemptsLabel(check.attempts))}</span>`;
-  if (check.score === null) return `<span class="chip c-none">${esc(s.noScore)}</span> ${attempts}`;
-  return `<span class="chip c-${check.score >= GATE_PASS ? 'green' : 'red'}">${esc(check.score)}</span> ${attempts}`;
+function filterButton(kind, key, label, count, current) {
+  const on = key === current;
+  return `<button type="button" class="fbtn" data-filter="${kind}" data-value="${esc(key)}" aria-pressed="${on}">${esc(label)}<small>${esc(count)}</small></button>`;
 }
 
-function renderCard(t, data, s, withTime) {
-  const stuck = isStuck(t)
-    ? `<span class="chip c-red">${esc(s.stuckChip)}</span>`
-    : '';
-  const owner = t.isOwner ? `<span class="pill">${esc(s.ownerTag)}</span>` : '';
-  const book = [t.lastEntryBook ? `<bdi>${esc(t.lastEntryBook)}</bdi>` : '', t.lastEntryPages ? esc(s.pages(t.lastEntryPages.from, t.lastEntryPages.to)) : ''].filter(Boolean).join(' · ');
-  const last = `<div class="tlast"><p><span class="soft">${esc(s.lastEntryLabel)}</span> <b>${esc(sinceText(t.daysSince, s))}</b> · <span class="num">${esc(formatDate(t.lastEntryDate))}</span></p>${book ? `<p class="soft">${book}</p>` : ''}</div>`;
-  const time = withTime
-    ? `<div><dt>${esc(s.statTime)}</dt><dd>${esc(s.timeCell(t.activeMinutes7d ?? 0, t.opens7d ?? 0))}</dd></div><div><dt>${esc(s.statDevice)}</dt><dd>${esc(s.deviceCell(t.platforms ?? []))}</dd></div>`
-    : '';
-  return `<article class="tcard s-${esc(t.status)}">
-<header class="thead2">${avatar(t.email, t.status)}<div class="tid"><a class="tlink" href="#/tester/${esc(t.userId)}">${emailHtml(t.email, s)}</a><div class="chips-row"><span class="chip c-${esc(t.status)}">${esc(s.status[t.status] ?? '')}</span>${stuck}${owner}</div></div></header>
-${strip(t.activeDays, data.today, s)}
-${last}
-<dl class="tstats"><div><dt>${esc(s.statStreak)}</dt><dd>${esc(s.streakDays(t.streak))}</dd></div><div><dt>${esc(s.statBooks)}</dt><dd>${esc(s.booksCell(t.booksStarted, t.booksFinished))}</dd></div><div><dt>${esc(s.statCheck)}</dt><dd>${checkChip(t.latestCheck, s)}</dd></div>${time}</dl>
-</article>`;
-}
-
-function renderCards(data, s) {
-  const told = data.testers
-    .filter((t) => t.lastEntryDate !== null)
-    .sort((a, b) => priority(a) - priority(b) || (b.daysSince ?? 0) - (a.daysSince ?? 0));
-  const withTime = data.timeTracking.available;
-  const body = told.length
-    ? `<div class="cards">${told.map((t) => renderCard(t, data, s, withTime)).join('')}</div>`
-    : `<p class="soft">${esc(s.cardsNone)}</p>`;
-  const notes = [s.thresholdNote, withTime ? '' : s.timeNote].filter(Boolean).map((n) => `<p class="note">${esc(n)}</p>`).join('');
-  return `<section class="block bare"><h2>${esc(s.cardsTitle)}</h2>${body}${notes}</section>`;
-}
-
-function renderNotStarted(data, s) {
-  const never = data.testers.filter((t) => t.lastEntryDate === null);
-  if (!never.length) return '';
-  const ages = never.map((t) => dayDiff(israelDateKey(t.registeredAt), data.today));
-  const chips = never
-    .map((t, i) => `<li><a class="chip-link" href="#/tester/${esc(t.userId)}">${avatar(t.email, 'never')}<span class="chip-text">${emailHtml(t.email, s)}<small>${esc(s.registeredAgo(ages[i]))}</small></span></a></li>`)
+function renderFilters(data, s, view) {
+  const statusCount = (k) => (k === 'all' ? data.testers.length : data.testers.filter((t) => t.status === k).length);
+  const status = ['all', ...STATUSES]
+    .map((k) => filterButton('status', k, k === 'all' ? s.filterAll : s.filterStatus[k], statusCount(k), view.status))
     .join('');
-  return `<section class="block"><h2>${esc(s.notStartedTitle)} <span class="count">${never.length}</span></h2><p class="note">${esc(s.notStartedNote(Math.max(...ages)))}</p><ul class="chips">${chips}</ul></section>`;
+  const call = data.cards?.available
+    ? `<div class="fgroup" role="group" aria-label="${esc(s.filterCallLabel)}"><span>${esc(s.filterCallLabel)}</span>${['all', ...CALL_STATUSES]
+        .map((k) =>
+          filterButton('call', k, k === 'all' ? s.filterAll : s.callStatus[k], k === 'all' ? data.testers.length : data.testers.filter((t) => callOf(t) === k).length, view.call)
+        )
+        .join('')}</div>`
+    : '';
+  return `<div class="filters"><div class="fgroup" role="group" aria-label="${esc(s.filterStatusLabel)}"><span>${esc(s.filterStatusLabel)}</span>${status}</div>${call}</div>`;
 }
 
-function renderFunnel(data, s) {
+function renderRow(t, data, s, selected) {
+  const stage = t.stage ? s.stage[t.stage] : s.stageUnknown;
+  const call = data.cards?.available ? chip(s.callStatus[callOf(t)], CALL_TONE[callOf(t)]) : '';
+  const owner = t.isOwner ? chip(s.ownerTag) : '';
+  return `<li><a class="row" href="#/tester/${esc(t.userId)}"${selected ? ' aria-current="true"' : ''}>${avatar(t, t.status)}<span class="row-main"><span class="nm">${nameHtml(t, s)}</span><span class="meta">${esc(stage)} · ${esc(s.seenLabel)} ${esc(seenText(t, data.today, s))}</span></span><span class="end">${chip(s.status[t.status] ?? '', t.status)}${call}${owner}</span></a></li>`;
+}
+
+/** הבודק שמוצג בכרטיס: הנבחר אם הוא ברשימה המסוננת, אחרת הראשון בה. */
+export function selectedIn(list, selected) {
+  return list.find((t) => t.userId === selected) ?? list[0] ?? null;
+}
+
+export function filterTesters(data, view) {
+  return data.testers
+    .filter((t) => (view.status === 'all' || t.status === view.status) && (view.call === 'all' || callOf(t) === view.call))
+    .sort((a, b) => priority(a) - priority(b) || (b.daysSince ?? 0) - (a.daysSince ?? 0));
+}
+
+function checkText(check, s) {
+  if (!check) return s.checkNone;
+  if (check.score === null) return `${s.noScore}, ${s.attemptsLabel(check.attempts)}`;
+  return `${check.score >= GATE_PASS ? s.checkPassed : s.checkFailed}, ${s.scoreLabel(check.score)}, ${s.attemptsLabel(check.attempts)}`;
+}
+
+function field(label, value, emptyText, wide = false) {
+  const empty = value === null || value === undefined || value === '';
+  const dd = empty ? `<dd class="blank">${esc(emptyText)}</dd>` : `<dd dir="auto">${esc(value)}</dd>`;
+  return `<div${wide ? ' class="wide"' : ''}><dt>${esc(label)}</dt>${dd}</div>`;
+}
+
+function byLine(notes, s) {
+  if (!notes?.written_by) return '';
+  const who = notes.written_by === 'claude' ? `<span class="claude">${esc(s.byClaude)}</span>` : `<span>${esc(s.byOwner)}</span>`;
+  return `<p class="by">${esc(s.lastChangedBy)} ${who}${notes.updated_at ? ` · <span class="num">${esc(formatDateTime(notes.updated_at))}</span>` : ''}</p>`;
+}
+
+function renderNotesSection(t, data, s) {
+  const editLink = `<a class="btn-link" href="#/tester/${esc(t.userId)}/edit">${esc(s.editButton)}</a>`;
+  if (!data.cards?.available) {
+    return `<div class="sec"><div class="sec-h"><h3>${esc(s.cardsCallTitle)}</h3></div><p class="small soft">${esc(s.cardsUnavailable)}</p></div>`;
+  }
+  const n = t.notes;
+  const owner = n?.note || n?.next_step
+    ? `<div class="note">${n.note ? `<p dir="auto">${esc(n.note)}</p>` : ''}${n.next_step ? `<p class="next"><b>${esc(s.nextStepLabel)}</b> <span dir="auto">${esc(n.next_step)}</span></p>` : ''}${byLine(n, s)}</div>`
+    : `<p class="small soft">${esc(s.cardsNoNotes)}</p>`;
+  const claude = n?.claude_note
+    ? `<div class="note note-claude"><p class="claude">${esc(s.addedByClaude)}</p><p dir="auto">${esc(n.claude_note)}</p></div>`
+    : '';
+  return `<div class="sec"><div class="sec-h"><h3>${esc(s.cardsCallTitle)}</h3>${editLink}</div>${owner}${claude}</div>`;
+}
+
+function renderDetails(t, data, s) {
+  if (!data.cards?.available) return '';
+  const n = t.notes ?? {};
+  const consent = t.claudeConsent === true ? s.consentYes : t.claudeConsent === false ? s.consentNo : s.consentUndecided;
+  const rows = [
+    field(s.fieldFirstName, n.first_name, s.notFilled),
+    field(s.fieldLastName, n.last_name, s.notFilled),
+    field(s.fieldPhone, n.phone, s.notFilled),
+    field(s.fieldAge, n.age, s.notFilled),
+    field(s.fieldOccupation, n.occupation, s.notFilled),
+    field(s.fieldSource, n.source, s.notFilled),
+    field(s.fieldJoinReason, n.join_reason, s.notFilled, true),
+    field(s.fieldExtra, n.extra, s.notFilled, true),
+  ].join('');
+  return `<div class="sec"><div class="sec-h"><h3>${esc(s.cardsDetailsTitle)}</h3></div><dl class="info">${rows}</dl><p class="small consent">${esc(s.consentLabel)} <b>${esc(consent)}</b></p></div>`;
+}
+
+function renderActivity(t, data, s) {
+  const time = data.timeTracking.available
+    ? `<div><dt>${esc(s.statTime)}</dt><dd>${esc(s.timeCell(t.activeMinutes7d ?? 0, t.opens7d ?? 0))}</dd></div><div><dt>${esc(s.statDevice)}</dt><dd>${esc(s.deviceCell(t.platforms ?? []))}</dd></div>`
+    : `<div><dt>${esc(s.statTime)}</dt><dd class="blank">${esc(s.unknown)}</dd></div>`;
+  return `<div class="sec"><h3>${esc(s.cardsActivityTitle)}</h3>${strip(t.activeDays, data.today, s)}
+<dl class="stats"><div><dt>${esc(s.lastEntryLabel)}</dt><dd>${esc(sinceText(t.daysSince, s))}</dd></div><div><dt>${esc(s.seenLabelTitle)}</dt><dd>${esc(seenText(t, data.today, s))}</dd></div><div><dt>${esc(s.statStreak)}</dt><dd>${esc(s.streakDays(t.streak))}</dd></div><div><dt>${esc(s.statBooks)}</dt><dd>${esc(s.booksCell(t.booksStarted, t.booksFinished))}</dd></div><div><dt>${esc(s.statCheck)}</dt><dd>${esc(checkText(t.latestCheck, s))}</dd></div>${time}</dl></div>`;
+}
+
+function renderHistory(detail, s) {
+  if (detail === 'loading') return `<p class="small soft">${esc(s.loading)}</p>`;
+  if (detail === 'error') return `<p class="small soft">${esc(s.detailFailed)}</p>`;
+  if (!detail || !detail.history.length) return `<p class="small soft">${esc(s.detailHistoryNone)}</p>`;
+  return `<div class="table-wrap"><table class="history"><thead><tr><th scope="col">${esc(s.colDate)}</th><th scope="col">${esc(s.colBook)}</th><th scope="col">${esc(s.colPages)}</th></tr></thead><tbody>${detail.history
+    .map((h) => `<tr><td class="num">${esc(formatDate(h.date))}</td><td><bdi>${esc(h.bookTitle)}</bdi></td><td>${esc(s.pages(h.pageFrom, h.pageTo))}</td></tr>`)
+    .join('')}</tbody></table></div>`;
+}
+
+/** ציר הזמן נבנה מתאריכי הפעם הראשונה (milestones), מההזנה האחרונה ומהעדכון האחרון של השיחה. */
+function renderTimeline(t, s) {
+  const m = t.milestones ?? {};
+  const items = [[s.tlRegistered, israelDateKey(t.registeredAt), false]];
+  if (m.opened) items.push([s.tlOpened, m.opened, false]);
+  if (m.addedBook) items.push([s.tlAddedBook, m.addedBook, false]);
+  if (m.told) items.push([s.tlToldFirst, m.told, false]);
+  if (m.passed) items.push([s.tlPassed, m.passed, false]);
+  if (t.lastEntryDate && t.lastEntryDate !== m.told) items.push([s.tlToldLast, t.lastEntryDate, false]);
+  const n = t.notes;
+  if (n?.updated_at && n.call_status && n.call_status !== 'none') items.push([s.tlCall(s.callStatus[n.call_status]), israelDateKey(n.updated_at), true]);
+  items.sort((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+  const unknown = m.opened === undefined ? `<p class="small soft">${esc(s.tlOpenedUnknown)}</p>` : '';
+  return `<div class="sec"><h3>${esc(s.cardsTimelineTitle)}</h3><ol class="tl">${items
+    .map(([label, date, call]) => `<li${call ? ' class="call"' : ''}><span>${esc(label)}</span><span class="num">${esc(formatDate(date))}</span></li>`)
+    .join('')}</ol>${unknown}</div>`;
+}
+
+function renderSaid(detail, view, s) {
+  if (!detail || detail === 'loading' || detail === 'error' || !detail.lastEntry) return '';
+  const last = detail.lastEntry;
+  const toggle = `<button type="button" class="btn" data-action="toggle-said" aria-expanded="${view.saidOpen ? 'true' : 'false'}">${esc(view.saidOpen ? s.saidHide : s.detailSaid)}</button>`;
+  const body = view.saidOpen
+    ? `<p class="said" dir="auto">${last.text ? esc(last.text) : `<span class="soft">${esc(s.detailNoText)}</span>`}</p>`
+    : '';
+  return `<div class="sec"><div class="sec-h"><h3>${esc(s.detailLastEntry)}</h3>${toggle}</div><p class="small soft"><span class="num">${esc(formatDate(last.date))}</span> · <bdi>${esc(last.bookTitle)}</bdi> · ${esc(s.pages(last.pageFrom, last.pageTo))}</p>${body}</div>`;
+}
+
+export function renderCard(t, data, s, view = {}) {
+  const stuck = isStuck(t) ? chip(s.stuckChip, 'red') : '';
+  const stage = t.stage ? s.stage[t.stage] : s.stageUnknown;
+  const call = data.cards?.available ? chip(s.callStatus[callOf(t)], CALL_TONE[callOf(t)]) : '';
+  const sub = [t.email ? `<bdi>${esc(t.email)}</bdi>` : esc(s.noEmail), esc(s.registeredAgo(dayDiff(israelDateKey(t.registeredAt), data.today)))].join(' · ');
+  return `<section class="paper card" aria-label="${esc(s.cardLabel)}">
+<header class="ch">${avatar(t, t.status)}<div><h2 class="who">${nameHtml(t, s)}</h2><p class="small soft">${sub}</p><div class="chips-row">${chip(s.status[t.status] ?? '', t.status)}${chip(stage)}${call}${stuck}</div></div></header>
+${renderNotesSection(t, data, s)}
+${renderDetails(t, data, s)}
+${renderActivity(t, data, s)}
+<div class="sec"><h3>${esc(s.detailHistory)}</h3>${renderHistory(view.detail, s)}</div>
+${renderTimeline(t, s)}
+${renderSaid(view.detail, view, s)}
+</section>`;
+}
+
+/**
+ * מסך הבית. view: { status, call, selected, detail, saidOpen, notice }. selected שלא ברשימה המסוננת מוחלף
+ * בראשון שבה. detail הוא תשובת tester של הנבחר, 'loading' בזמן טעינה, או 'error'.
+ */
+export function renderHome(data, s, view = {}) {
+  const v = { status: 'all', call: 'all', selected: null, detail: null, saidOpen: false, notice: '', ...view };
+  const hidden = data.hiddenAccounts > 0 ? `<p class="note stamp">${esc(s.hiddenNote(data.hiddenAccounts))}</p>` : '';
+  const stamp = `${hidden}<p class="note stamp">${esc(s.updatedAt)} ${esc(formatDateTime(data.generatedAt))}</p>`;
+  const notice = v.notice ? `<p class="toast" role="status">${esc(v.notice)}</p>` : '';
+
+  if (data.totals.registered === 0) {
+    return `${notice}<section class="empty"><p class="lede">${esc(s.testersNone)}</p></section>${stamp}`;
+  }
+
+  const list = filterTesters(data, v);
+  const shown = selectedIn(list, v.selected);
+  const rows = list.length
+    ? `<ul class="rows">${list.map((t) => renderRow(t, data, s, t.userId === shown?.userId)).join('')}</ul>`
+    : `<p class="empty-list">${esc(s.filterEmpty)}</p>`;
+  // הפרטים שנטענו (היסטוריה, מה שאמר) שייכים רק לבודק שהם נטענו בשבילו.
+  const card = shown ? renderCard(shown, data, s, shown.userId === v.selected ? v : { ...v, detail: null, saidOpen: false }) : '';
+  const notes = [s.thresholdNote, data.timeTracking.available ? '' : s.timeNote].filter(Boolean).map((n) => `<p class="note">${esc(n)}</p>`).join('');
+
+  return `${notice}${renderKpis(data, s)}${renderCallout(data, s)}${renderFilters(data, s, v)}
+<div class="split"><section class="paper list" aria-label="${esc(s.listLabel)}"><div class="head"><h2>${esc(s.listTitle)}</h2><span class="small soft">${esc(s.listSorted)}</span></div>${rows}</section>${card}</div>
+<div class="footnotes">${notes}</div>${stamp}`;
+}
+
+/** המשפך של השלבים, שעבר מהסקירה למסך השימוש. כולל "פתחו את האפליקציה" כשהשרת יודע. */
+export function renderFunnel(data, s) {
   const f = data.funnel;
-  const steps = [
-    [s.funnelRegistered, f.registered],
-    [s.funnelAddedBook, f.addedBook],
-    [s.funnelToldFirst, f.toldFirstTime],
-    [s.funnelPassedFirst, f.passedFirstCheck],
-  ];
+  const steps = [[s.funnelRegistered, f.registered]];
+  if (f.opened !== null && f.opened !== undefined) steps.push([s.funnelOpened, f.opened]);
+  steps.push([s.funnelAddedBook, f.addedBook], [s.funnelToldFirst, f.toldFirstTime], [s.funnelPassedFirst, f.passedFirstCheck]);
   const rows = steps
     .map(([label, count], i) => {
       const share = percent(count, f.registered);
@@ -141,15 +303,16 @@ function renderFunnel(data, s) {
       return `<li><div class="f-top"><span>${esc(label)}</span><b class="num">${esc(count)}</b></div><div class="f-bar" aria-hidden="true"><span style="inline-size:${share}%"></span></div><p class="f-meta">${share}%${esc(drop)}</p></li>`;
     })
     .join('');
-  return `<section class="block"><h2>${esc(s.funnelTitle)}</h2><ol class="funnel">${rows}</ol></section>`;
+  const unknown = f.opened === null ? `<p class="note">${esc(s.funnelOpenedUnknown)}</p>` : '';
+  return `<section class="block"><h2>${esc(s.funnelTitle)}<span class="moved">${esc(s.movedFromOverview)}</span></h2><ol class="funnel">${rows}</ol>${unknown}</section>`;
 }
 
 function shortDate(key) {
   return formatDate(key).slice(0, 5);
 }
 
-function renderApi(data, s) {
-  const title = `<h2>${esc(s.apiTitle)} <span class="count">${esc(s.apiSub)}</span></h2>`;
+export function renderApi(data, s) {
+  const title = `<h2>${esc(s.apiTitle)}<span class="moved">${esc(s.movedFromOverview)}</span> <span class="count">${esc(s.apiSub)}</span></h2>`;
   if (!data.apiUsage.length) {
     return `<section class="block">${title}<p class="soft">${esc(s.apiNone)}</p></section>`;
   }
@@ -176,17 +339,6 @@ function renderApi(data, s) {
     .join('')}</tbody></table>`;
 
   return `<section class="block">${title}<div aria-hidden="true">${chart}</div>${table}<p class="note">${esc(s.apiCeilingNote)}</p></section>`;
-}
-
-export function renderOverview(data, s) {
-  const hidden = data.hiddenAccounts > 0 ? `<p class="note stamp">${esc(s.hiddenNote(data.hiddenAccounts))}</p>` : '';
-  const stamp = `${hidden}<p class="note stamp">${esc(s.updatedAt)} ${esc(formatDateTime(data.generatedAt))}</p>`;
-
-  if (data.totals.registered === 0) {
-    return `<section class="empty"><p class="lede">${esc(s.testersNone)}</p></section>${renderApi(data, s)}${stamp}`;
-  }
-
-  return `${renderKpis(data, s)}${renderCallout(data, s)}${renderCards(data, s)}${renderNotStarted(data, s)}${renderFunnel(data, s)}${renderApi(data, s)}${stamp}`;
 }
 
 /**
@@ -228,29 +380,4 @@ ${byClass ? `<h3>${esc(s.recordingsByClass)}</h3><ul>${byClass}</ul>` : ''}
 <p>${toggle}</p>
 ${table}
 </section>`;
-}
-
-export function renderTesterDetail(data, s, today = israelTodayKey()) {
-  const days = [...new Set(data.history.map((h) => h.date))];
-  const history = data.history.length
-    ? `<table class="history"><thead><tr><th scope="col">${esc(s.colDate)}</th><th scope="col">${esc(s.colBook)}</th><th scope="col">${esc(s.colPages)}</th></tr></thead><tbody>${data.history
-        .map(
-          (h) =>
-            `<tr><td class="num">${esc(formatDate(h.date))}</td><td><bdi>${esc(h.bookTitle)}</bdi></td><td>${esc(s.pages(h.pageFrom, h.pageTo))}</td></tr>`
-        )
-        .join('')}</tbody></table>`
-    : `<p class="soft">${esc(s.detailHistoryNone)}</p>`;
-
-  const last = data.lastEntry
-    ? `<section class="block"><h2>${esc(s.detailLastEntry)}</h2>
-<p class="note"><span class="num">${esc(formatDate(data.lastEntry.date))}</span> · <bdi>${esc(data.lastEntry.bookTitle)}</bdi> · ${esc(s.pages(data.lastEntry.pageFrom, data.lastEntry.pageTo))}</p>
-<h3>${esc(s.detailSaid)}</h3>
-<p class="said" dir="auto">${data.lastEntry.text ? esc(data.lastEntry.text) : `<span class="soft">${esc(s.detailNoText)}</span>`}</p></section>`
-    : '';
-
-  return `<a class="back" href="#/">${esc(s.back)}</a>
-<header class="dhead">${avatar(data.email, 'never')}<div><h2 class="who">${emailHtml(data.email, s)}</h2><p class="note">${esc(s.detailEntries(data.history.length))}</p></div></header>
-<div class="dstrip">${strip(days, today, s)}<p class="note">${esc(s.stripCaption)}</p></div>
-${last}
-<section class="block"><h2>${esc(s.detailHistory)}</h2>${history}</section>`;
 }

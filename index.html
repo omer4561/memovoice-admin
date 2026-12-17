@@ -10,25 +10,29 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700&family=David+Libre:wght@700&family=Playpen+Sans+Hebrew:wght@500&display=swap">
-  <link rel="stylesheet" href="tokens.css?v=5">
-  <link rel="stylesheet" href="styles.css?v=5">
+  <link rel="stylesheet" href="tokens.css?v=6">
+  <link rel="stylesheet" href="styles.css?v=6">
 </head>
 <body>
   <div class="page">
     <header class="top">
       <h1 class="brand"><b>MemoVoice</b><span>ניהול</span></h1>
+      <nav id="tabs" class="tabs" aria-label="מסכי האתר" hidden>
+        <a href="#/" data-tab="home">בודקים</a>
+        <a href="#/weekly" data-tab="weekly">סיכום שבועי</a>
+        <a href="#/tasks" data-tab="tasks">שאלון ומשימות</a>
+        <a href="#/usage" data-tab="usage">שימוש</a>
+        <a href="#/recordings" data-tab="recordings">הקלטות</a>
+      </nav>
       <div id="toolbar" class="toolbar" hidden>
         <span id="busy" role="status"></span>
         <label class="check"><input type="checkbox" id="include-owner"> <span>כולל החשבון שלי</span></label>
-        <a class="back" href="#/tasks">שאלון ומשימות</a>
-        <a class="back" href="#/usage">שימוש</a>
-        <a class="back" href="#/recordings">הקלטות</a>
         <button type="button" data-action="refresh">רענון</button>
         <button type="button" data-action="sign-out">התנתקות</button>
       </div>
     </header>
     <main id="app" class="view" aria-live="polite" aria-busy="true"><p class="soft">טוען נתונים…</p></main>
   </div>
-  <script type="module" src="src/main.js?v=8"></script>
+  <script type="module" src="src/main.js?v=9"></script>
 </body>
 </html>

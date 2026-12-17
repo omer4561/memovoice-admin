@@ -78,3 +78,38 @@ test('הסקר מציג "נדחו" ולא "דילגו"', () => {
   assert.match(html, /נדחו/);
   assert.ok(!html.includes('דילגו'));
 });
+
+const flow = {
+  available: true,
+  sessions: 4,
+  unassigned: 1,
+  exits: [{ screen: 'tasks', views: 8, exits: 4, exitRate: 50 }],
+  completion: [{ key: 'reading', screen: 'reading', event: 'reading_submitted', visits: 10, sameSession: 6, laterSession: 3, never: 1 }],
+};
+
+test('השלמה באותה כניסה ועמודות היציאה מוצגות כשיש כניסות', () => {
+  const html = renderUsage({ ...base, flow });
+  assert.ok(html.includes('מי השלים את המסך באותה כניסה'));
+  assert.ok(html.includes('ההזנה נשלחה'));
+  assert.ok(html.includes('6 (60%)'));
+  assert.ok(html.includes('יצאו מכאן'));
+  assert.ok(html.includes('50%'));
+  assert.ok(html.includes('הכי הרבה יוצאים מ<b>משימות</b>'));
+});
+
+test('בלי כניסות שתי הטבלאות אומרות "לא זמין כרגע" ושאר הדף עובד', () => {
+  const html = renderUsage({ ...base, flow: { available: false, sessions: 0, unassigned: 0, exits: [], completion: [] } });
+  assert.ok(html.includes('לא זמין כרגע. הכניסות'));
+  assert.ok(html.includes('<td>לא זמין כרגע</td>'));
+  assert.ok(html.includes('בדיקה יומית לפי ניסיון'));
+});
+
+test('המשפך של השלבים ועומס הקריאות עוברים לכאן כשהסקירה נטענה, ושם בודק מקשר לכרטיס', async () => {
+  const { strings } = await import('../src/strings.js');
+  const overview = { funnel: { registered: 4, opened: 3, addedBook: 2, toldFirstTime: 1, passedFirstCheck: 1 }, apiUsage: [], apiEstimatedDailyCeiling: 250 };
+  const html = renderUsage({ ...base, flow }, overview, strings);
+  assert.ok(html.includes(strings.funnelTitle));
+  assert.ok(html.includes(strings.apiTitle));
+  assert.ok(html.includes('href="#/tester/u1"'));
+  assert.ok(!renderUsage({ ...base, flow }).includes(strings.apiTitle));
+});

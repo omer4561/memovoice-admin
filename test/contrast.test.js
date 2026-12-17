@@ -50,6 +50,12 @@ const PAIRS = [
   ['ink', 'green-veil', 4.5],
   ['ink', 'yellow-veil', 4.5],
   ['on-ground', 'ground', 4.5],
+  // העיצוב מחדש: תגיות בצבע טקסט על הנייר ועל שורה מסומנת, והלשונית הנבחרת על החדר.
+  ['orange-text', 'paper', 4.5],
+  ['orange-text', 'paper-lo', 4.5],
+  ['red-text', 'paper-lo', 4.5],
+  ['green-text', 'paper-lo', 4.5],
+  ['on-ground-accent', 'ground', 4.5],
   ['on-ground-soft', 'ground', 4.5],
   // טבעות פוקוס: מול הנייר, ומול החדר (הכותרת וסרגל הכלים יושבים על החדר)
   ['focus-paper', 'paper', 3],

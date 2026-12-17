@@ -8,7 +8,8 @@ export class ApiError extends Error {
   }
 }
 
-async function call(token, body) {
+/** קריאה ל-admin-overview. מיוצאת כדי ש-edit.js ו-weekly.js ישתמשו באותו טיפול בשגיאות. */
+export async function call(token, body) {
   let response;
   try {
     response = await fetch(FUNCTION_URL, {
