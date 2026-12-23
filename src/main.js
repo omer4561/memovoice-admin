@@ -5,7 +5,8 @@ import { SUPABASE_ANON_KEY, SUPABASE_URL } from './config.js';
 import { clearDraft, changedFields, formValues, readDraft, renderEdit, saveNotes, storeDraft, validAge } from './edit.js?v=1';
 import { esc } from './format.js';
 import { fetchTasksOverview, renderTasks, reviewTemplate } from './tasks.js?v=3';
-import { fetchUsage, renderUsage, renderUsageUnavailable } from './usage.js?v=3';
+import { fetchEvents, fetchUsage, renderUsage, renderUsageUnavailable } from './usage.js?v=4';
+import { eventRows, renderEvents } from './usageEvents.js?v=1';
 import { filterTesters, renderHome, renderRecordings, selectedIn } from './render.js?v=7';
 import { strings as s } from './strings.js?v=7';
 import { fetchWeekly, renderWeekly } from './weekly.js?v=1';
@@ -23,6 +24,8 @@ const refreshButton = document.querySelector('[data-action="refresh"]');
 
 const TESTER_ROUTE = /^#\/tester\/([0-9a-f-]{36})(\/edit)?$/i;
 const RECORDINGS_ROUTE = /^#\/recordings(\/all)?$/;
+const USAGE_ROUTE = /^#\/usage(?:\/(30|90|365))?$/;
+const EVENTS_ROUTE = /^#\/usage\/tester\/([0-9a-f-]{36})(?:\/(30|90|365))?$/i;
 const FRESH_MS = 30_000;
 
 // העתק אחרון של הסקירה: מעבר בין בודקים ולשוניות מציג אותו מיד, וריענון רץ ברקע.
@@ -34,6 +37,8 @@ const view = { status: 'all', call: 'all', selected: null, saidOpen: false, noti
 const details = new Map();
 let tasksData = null;
 const tasksOpen = new Set();
+// רשימת הפעולות שעל המסך: למי, לאיזה טווח, ומאיפה ממשיכים.
+let eventsPage = null;
 
 function show(html) {
   app.innerHTML = html;
@@ -67,7 +72,10 @@ async function currentToken() {
 function currentRoute() {
   const hash = location.hash;
   if (hash === '#/tasks') return { name: 'tasks', tab: 'tasks' };
-  if (hash === '#/usage') return { name: 'usage', tab: 'usage' };
+  const usage = USAGE_ROUTE.exec(hash);
+  if (usage) return { name: 'usage', tab: 'usage', days: Number(usage[1] ?? 30) };
+  const events = EVENTS_ROUTE.exec(hash);
+  if (events) return { name: 'events', tab: 'usage', id: events[1].toLowerCase(), days: Number(events[2] ?? 30) };
   if (hash === '#/weekly') return { name: 'weekly', tab: 'weekly' };
   const recordings = RECORDINGS_ROUTE.exec(hash);
   if (recordings) return { name: 'recordings', tab: 'recordings', all: Boolean(recordings[1]) };
@@ -230,21 +238,51 @@ async function submitEdit(form) {
 }
 
 async function showPage(name, token, load, render) {
+  // לפי הכתובת המלאה ולא לפי שם המסך: תשובה של טווח קודם לא דורסת את הנוכחי.
+  const asked = location.hash;
   setBusy(true, s.loading);
   show(`<p class="soft">${esc(s.loading)}</p>`);
   try {
     const data = await load(token);
-    if (currentRoute().name !== name) return setBusy(false);
+    if (location.hash !== asked) return setBusy(false);
     show(render(data));
     window.scrollTo(0, 0);
     setBusy(false);
   } catch (error) {
+    const signedOut = error instanceof ApiError && (error.status === 401 || error.status === 403);
+    if (location.hash !== asked && !signedOut) return setBusy(false);
     // 503 בדף השימוש: PostHog לא מוגדר או לא זמין. זו הודעה רגילה ולא שגיאה כללית.
-    if (name === 'usage' && error instanceof ApiError && error.status === 503) {
+    if ((name === 'usage' || name === 'events') && error instanceof ApiError && error.status === 503) {
       setBusy(false);
-      return show(renderUsageUnavailable());
+      const { days, id } = currentRoute();
+      return show(renderUsageUnavailable(days, id ? `#/usage/tester/${id}` : '#/usage'));
     }
     await handleError(error);
+  }
+}
+
+async function loadMoreEvents(button) {
+  const page = eventsPage;
+  if (!page?.next || button.disabled) return;
+  button.disabled = true;
+  const note = app.querySelector('#events-error');
+  note.hidden = true;
+  const token = await currentToken();
+  if (!token) return signInScreen();
+  try {
+    const data = await fetchEvents(token, page.id, page.days, page.next);
+    // המשתמש עבר בינתיים למסך או לטווח אחר.
+    if (eventsPage !== page || !button.isConnected) return;
+    page.next = data.next;
+    app.querySelector('#events-body').insertAdjacentHTML('beforeend', eventRows(data.events));
+    if (!data.next) return button.remove();
+    button.disabled = false;
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) return handleError(error);
+    // כשל בהמשך לא מוחק את מה שכבר נטען.
+    if (eventsPage !== page || !button.isConnected) return;
+    note.hidden = false;
+    button.disabled = false;
   }
 }
 
@@ -274,10 +312,22 @@ async function route({ force = false } = {}) {
       'usage',
       token,
       async (t) => {
-        const [usage, ov] = await Promise.all([fetchUsage(t), loadOverview(t, { force }).catch(() => null)]);
+        const [usage, ov] = await Promise.all([fetchUsage(t, next.days), loadOverview(t, { force }).catch(() => null)]);
         return { usage, ov };
       },
       ({ usage, ov }) => renderUsage(usage, ov, s)
+    );
+  }
+  if (next.name === 'events') {
+    eventsPage = null;
+    return showPage(
+      'events',
+      token,
+      (t) => fetchEvents(t, next.id, next.days),
+      (data) => {
+        eventsPage = { id: next.id, days: next.days, next: data.next };
+        return renderEvents(data, next);
+      }
     );
   }
   if (next.name === 'weekly') return showPage('weekly', token, fetchWeekly, (data) => renderWeekly(data, s));
@@ -301,6 +351,8 @@ document.addEventListener('click', async (event) => {
     signInScreen();
   } else if (action === 'refresh') {
     await route({ force: true });
+  } else if (action === 'events-more') {
+    await loadMoreEvents(actionEl);
   } else if (action === 'toggle-said') {
     view.saidOpen = !view.saidOpen;
     paintHome();

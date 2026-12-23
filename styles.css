@@ -279,8 +279,8 @@ td { padding-block: var(--space-2); padding-inline: 0 var(--space-3); border-blo
 .tabs a, .fbtn { display: inline-flex; align-items: center; min-block-size: 44px; padding-inline: var(--space-1) var(--space-3); color: var(--on-ground); text-decoration: none; }
 .tabs a::before, .fbtn::before, .row .nm::before { content: '✓'; display: inline-block; inline-size: 1.1em; visibility: hidden; }
 .tabs a:hover, .fbtn:hover { color: var(--on-ground-accent); }
-.tabs a[aria-current="page"], .fbtn[aria-pressed="true"] { color: var(--on-ground-accent); font-weight: 700; }
-.tabs a[aria-current="page"]::before, .fbtn[aria-pressed="true"]::before { visibility: visible; }
+.tabs a[aria-current="page"], .fbtn[aria-current="page"], .fbtn[aria-pressed="true"] { color: var(--on-ground-accent); font-weight: 700; }
+.tabs a[aria-current="page"]::before, .fbtn[aria-current="page"]::before, .fbtn[aria-pressed="true"]::before { visibility: visible; }
 
 .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @media (min-width: 720px) { .kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
