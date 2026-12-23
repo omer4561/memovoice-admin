@@ -4,9 +4,9 @@ import { esc, formatDateTime } from './format.js';
 import { renderApi, renderFunnel } from './render.js?v=7';
 
 /**
- * דף השימוש באתר המנהל. הנתונים מ-admin-analytics, שמסכמת את האירועים מ-PostHog (30 הימים האחרונים, ימים לפי UTC).
+ * דף השימוש באתר המנהל. הנתונים מ-admin-analytics, שמסכמת את האירועים מ-PostHog (30, 90 או 365 ימים, ימים לפי UTC).
  * האירועים מכילים רק שמות ומספרים, ולכן אין כאן טקסט של משתמשים. כל ערך מהשרת מוצג דרך esc.
- * פתיחות וזמן באפליקציה נשארים בכרטיס של כל בודק (מ-app_sessions). "יצאו מכאן" ו"השלמה באותה כניסה" מגיעים
+ * זמן באפליקציה נשאר בכרטיס של כל בודק. כאן יש פתיחות משני המקורות, זו ליד זו, כי הן לא תמיד שוות. "יצאו מכאן" ו"השלמה באותה כניסה" מגיעים
  * מ-flow, שהשרת מחשב משיוך כל אירוע לכניסה. המשפך של השלבים ועומס הקריאות עברו לכאן מהסקירה (overview).
  */
 const USAGE_URL = FUNCTION_URL.replace('/admin-overview', '/admin-analytics');
@@ -34,7 +34,7 @@ const FUNNEL = {
   reflection_saved: 'כתבו משוב שבועי',
   survey_answered: 'ענו על הסקר',
 };
-const SCREENS = {
+export const SCREENS = {
   index: 'כניסה',
   home: 'בית',
   auth: 'התחברות',
@@ -68,13 +68,16 @@ const SCREENS = {
   other: 'אחר',
 };
 
-async function call(token) {
+export const RANGES = [30, 90, 365];
+const RANGE_LABELS = { 30: '30 יום', 90: '90 יום', 365: 'שנה' };
+
+async function call(token, body) {
   let response;
   try {
     response = await fetch(USAGE_URL, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'usage' }),
+      body: JSON.stringify(body),
     });
   } catch {
     throw new ApiError(0);
@@ -83,9 +86,17 @@ async function call(token) {
   return response.json();
 }
 
-export const fetchUsage = (token) => call(token);
+export const fetchUsage = (token, days = 30) => call(token, { action: 'usage', days });
+export const fetchEvents = (token, userId, days, cursor = null) => call(token, { action: 'events', userId, days, cursor });
 
-function table(head, rows) {
+/** קישורים ולא כפתורים: הטווח הוא חלק מהכתובת, וחזרה בדפדפן עובדת. */
+export function rangeBar(current, base) {
+  return `<nav class="filters" aria-label="טווח זמן">${RANGES.map(
+    (d) => `<a class="fbtn" href="${esc(`${base}/${d}`)}"${d === current ? ' aria-current="page"' : ''}>${RANGE_LABELS[d]}</a>`
+  ).join('')}</nav>`;
+}
+
+export function table(head, rows) {
   if (rows.length === 0) return '';
   return `<div class="table-wrap"><table><thead><tr>${head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows
     .map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`)
@@ -97,8 +108,8 @@ const avg = (v) => (v === null || v === undefined ? '…' : String(Number(v)));
 const percent = (part, whole) => (Number(whole) > 0 ? `${Math.round((Number(part) / Number(whole)) * 100)}%` : '…');
 
 /** הודעה כשהמדידה לא זמינה (סודות חסרים, PostHog נפל או הגביל). 503 מהשרת. */
-export function renderUsageUnavailable() {
-  return `<section class="message"><h2>המדידה לא זמינה כרגע</h2>
+export function renderUsageUnavailable(days, base = '#/usage') {
+  return `${days ? rangeBar(days, base) : ''}<section class="message"><h2>המדידה לא זמינה כרגע</h2>
   <p>הנתונים מ-PostHog לא הגיעו. החיבור עוד לא הוגדר, השירות לא זמין, או שהוא הגביל את מספר הקריאות. נסה לרענן עוד דקה.</p></section>`;
 }
 
@@ -111,6 +122,18 @@ const COMPLETION = {
   reflection: ['משוב שבועי (במסך המשימות)', 'המשוב נשמר'],
   survey: ['סקר (במסך המשימות)', 'הסקר נענה'],
 };
+
+const count = (v) => (v === null || v === undefined ? 'לא זמין' : n(v));
+
+function versionCell(device) {
+  if (!device?.appVersion && !device?.appBuild) return 'לא נמדד';
+  return `<bdi>${esc(device.appVersion ?? '…')}${device.appBuild ? ` (${esc(device.appBuild)})` : ''}</bdi>`;
+}
+
+function systemCell(device) {
+  const text = [device?.os, device?.osVersion].filter(Boolean).join(' ');
+  return text ? `<bdi>${esc(text)}</bdi>` : 'לא נמדד';
+}
 
 const share = (part, whole) => (Number(whole) > 0 ? Math.round((Number(part) / Number(whole)) * 100) : 0);
 
@@ -152,9 +175,14 @@ export function renderUsage(data, overview = null, s = null) {
       }</p>`
     : '';
   const errors = (data.errors ?? []).map((e) => [`<bdi>${esc(e.where)}</bdi>`, `<bdi>${esc(e.kind)}</bdi>`, n(e.count), n(e.users)]);
+  const days = RANGES.includes(data.windowDays) ? data.windowDays : 30;
   const testers = (data.testers ?? []).map((t) => [
-    `<a href="#/tester/${esc(t.userId)}"><bdi>${esc(t.email ?? t.userId)}</bdi></a>`,
+    `<a class="btn-link" href="#/tester/${esc(t.userId)}"><bdi>${esc(t.email ?? t.userId)}</bdi></a> <a class="btn-link" href="#/usage/tester/${esc(t.userId)}/${days}">כל הפעולות</a>`,
     t.lastSeenAt ? esc(formatDateTime(t.lastSeenAt)) : 'עוד לא נמדד',
+    count(t.opensDb),
+    count(t.opensPosthog),
+    versionCell(t.device),
+    systemCell(t.device),
     n(t.totals?.reading_submitted),
     n(t.totals?.check_attempt),
     n(t.totals?.task_marked),
@@ -165,14 +193,15 @@ export function renderUsage(data, overview = null, s = null) {
   const tasks = data.tasks ?? { marked: 0, done: 0, passedNow: 0 };
   const quizzes = data.quizzes ?? { tries: 0, passed: 0, avgScore: null };
   const survey = data.survey ?? { answers: 0, dismissed: 0, avgRating: null, distribution: [0, 0, 0, 0, 0] };
-  const truncated = data.truncated ? '<p class="note">יש יותר אירועים מהתקרה, והנתונים כאן חלקיים.</p>' : '';
+  const since = data.coveredFrom ? ` הנתונים מתחילים ב-<bdi>${esc(formatDateTime(data.coveredFrom))}</bdi>.` : '';
+  const truncated = data.truncated ? `<p class="note">יש יותר אירועים מהתקרה, והנתונים כאן חלקיים.${since}</p>` : '';
   const empty = '<p class="soft">עוד אין נתונים.</p>';
 
   // המשפך של השלבים ועומס הקריאות עברו מהסקירה. הם מגיעים מ-admin-overview, ולכן מוצגים רק כשהסקירה נטענה.
   const moved = overview && s ? `<div class="two">${renderFunnel(overview, s)}${renderApi(overview, s)}</div>` : '';
 
-  return `<section class="block"><h2>שימוש באפליקציה</h2>
-  <p class="soft">${n(data.windowDays)} הימים האחרונים, ימים לפי UTC. פתיחות וזמן באפליקציה בדף הראשי.</p>${truncated}
+  return `${rangeBar(days, '#/usage')}<section class="block"><h2>שימוש באפליקציה</h2>
+  <p class="soft">${n(data.windowDays)} הימים האחרונים, ימים לפי UTC. זמן באפליקציה בכרטיס של כל בודק.</p>${truncated}
   <h3>משפך: איפה משתמשים מפסיקים</h3>${table(['שלב', 'משתמשים', 'פעמים'], funnel) || empty}
   <h3>מי השלים את המסך באותה כניסה</h3><p class="note">כניסה היא מהרגע שפתחו את האפליקציה ועד הפעולה האחרונה לפני שסגרו אותה.</p>${completionTable(flow)}
   <h3>בדיקה יומית לפי ניסיון</h3>${table(['ניסיון', 'פעמים', 'עברו', 'ציון ממוצע'], gate) || empty}
@@ -185,7 +214,7 @@ export function renderUsage(data, overview = null, s = null) {
   <h3>שגיאות</h3>${table(['מקום', 'סוג', 'פעמים', 'משתמשים'], errors) || '<p class="soft">אין שגיאות.</p>'}
   <h3>סקר: עד כמה המשימות עזרו</h3>
   <p>ענו <bdi>${n(survey.answers)}</bdi>, נדחו <bdi>${n(survey.dismissed)}</bdi>, ממוצע <bdi>${avg(survey.avgRating)}</bdi>. התפלגות 1 עד 5: <bdi>${(survey.distribution ?? []).map(n).join(' / ')}</bdi>.</p>
-  <h3>פעילות לכל בודק</h3>${table(['בודק', 'פעילות אחרונה', 'הזנות', 'בדיקות', 'סימוני משימה', 'שגיאות', 'מסכים מובילים'], testers) || empty}
-  <p class="note">לחיצה על בודק פותחת את הכרטיס שלו במסך הבודקים.</p>
+  <h3>פעילות לכל בודק</h3>${table(['בודק', 'פעילות אחרונה', 'פתיחות (מסד)', 'פתיחות (מדידה)', 'גרסה (בנייה)', 'מערכת', 'הזנות', 'בדיקות', 'סימוני משימה', 'שגיאות', 'מסכים מובילים'], testers) || empty}
+  <p class="note">לחיצה על המייל פותחת את הכרטיס. "פתיחות (מסד)" נספרות לכל כניסה. "פתיחות (מדידה)" נספרות רק כשהמדידה פעילה, והיא התחילה מאוחר יותר. הגרסה היא זו שהותקנה מהחנות.</p>
   </section>${moved}`;
 }
