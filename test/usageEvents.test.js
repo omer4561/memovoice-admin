@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { renderUsage, renderUsageUnavailable } from '../src/usage.js';
 import { eventRows, renderEvents } from '../src/usageEvents.js';
 
-const route = { id: 'bb560909-ca9f-462d-b54a-2245a25da48b', days: 90 };
+const route = { id: '11111111-1111-4111-8111-111111111111', days: 90 };
 const event = { event: 'screen_view', at: '2026-12-23T10:40:55.544000Z', props: { screen: 'home' } };
 
 test('פעולה מוצגת בעברית ובשעון ישראל, עם טען עוד כשיש המשך', () => {
